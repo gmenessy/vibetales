@@ -71,10 +71,13 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
   const [directorNotes, setDirectorNotes] = useState('');
   const [showDirectorNotes, setShowDirectorNotes] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
   const [currentSpark, setCurrentSpark] = useState<StorySpark | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   // Sync preferred style when profile changes
   useEffect(() => {
@@ -83,12 +86,16 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
     }
   }, [currentProfile?.preferredStyle]);
 
-  // Clean up speech recognition on unmount
+  // Clean up speech recognition & audio recorder on unmount
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
         recognitionRef.current.stop();
         recognitionRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current = null;
       }
     };
   }, []);
@@ -98,11 +105,66 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
     setCurrentSpark(spark);
   };
 
+  const handleStartServerRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+
+        if (audioBlob.size === 0) return;
+
+        setIsTranscribing(true);
+        try {
+          const formData = new FormData();
+          formData.append('audio', audioBlob, 'story.webm');
+          const resp = await fetch('/api/transcribe', {
+            method: 'POST',
+            body: formData,
+          });
+          const data = (await resp.json()) as { text?: string; error?: string };
+          if (!resp.ok || !data.text) {
+            setVoiceMessage(data.error || 'Transkription fehlgeschlagen.');
+          } else {
+            setStoryText((prev) =>
+              prev.trim() ? `${prev.trim()} ${data.text!.trim()}` : data.text!.trim()
+            );
+          }
+        } catch {
+          setVoiceMessage('Sprachaufnahme konnte nicht transkribiert werden.');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+    } catch {
+      setVoiceMessage(
+        'Mikrofon-Zugriff wurde blockiert. Bitte erlaube das Mikrofon in den Browser-Einstellungen.'
+      );
+    }
+  };
+
   const handleStartRecording = () => {
     setVoiceMessage(null);
     const SpeechRecognitionCtor = getSpeechRecognitionCtor();
 
     if (!SpeechRecognitionCtor) {
+      if (typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+        void handleStartServerRecording();
+        return;
+      }
       setVoiceMessage(
         'Spracherkennung wird in diesem Browser leider nicht unterstützt. Tippe deine Story einfach direkt ins Textfeld!'
       );
@@ -166,6 +228,10 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
     if (recognitionRef.current) {
       recognitionRef.current.stop();
       recognitionRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+      mediaRecorderRef.current = null;
     }
     setIsRecording(false);
     setInterimTranscript('');
@@ -282,9 +348,10 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
             <button
               type="button"
               onClick={isRecording ? handleStopRecording : handleStartRecording}
+              disabled={isTranscribing}
               aria-label={isRecording ? 'Sprachaufnahme stoppen' : 'Sprachaufnahme starten'}
               className={`
-                min-w-[56px] min-h-[56px] p-4 rounded-full transition-all flex items-center justify-center
+                min-w-[56px] min-h-[56px] p-4 rounded-full transition-all flex items-center justify-center disabled:opacity-50
                 ${
                   isRecording
                     ? 'bg-red-500 hover:bg-red-600 animate-pulse'
@@ -299,7 +366,11 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
               )}
             </button>
             <div className="flex-1">
-              {isRecording ? (
+              {isTranscribing ? (
+                <p className="text-glow-cyan font-semibold animate-pulse">
+                  Transkribiere deine Sprachaufnahme...
+                </p>
+              ) : isRecording ? (
                 <div>
                   <p className="text-red-400 font-semibold">
                     🔴 Aufnahme läuft (Deutsch)... Klick nochmal zum Stoppen

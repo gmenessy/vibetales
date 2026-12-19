@@ -292,3 +292,68 @@ export async function generateImageWithGoogle(
     model: config.geminiImageModel,
   };
 }
+
+/**
+ * Transcribe spoken German audio via Google AI Studio (Gemini Flash native audio input).
+ */
+export async function transcribeAudioWithGoogle(
+  audioBase64: string,
+  mimeType: string,
+  config: AIProviderConfig
+): Promise<string> {
+  if (!config.googleApiKey) {
+    throw new Error('GOOGLE_AI_STUDIO_API_KEY is not configured');
+  }
+
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(config.geminiTextModel)}:generateContent`;
+
+  const response = await fetchWithRetry(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': config.googleApiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  mimeType: mimeType || 'audio/webm',
+                  data: audioBase64,
+                },
+              },
+              {
+                text: 'Transkribiere diese deutsche Sprachaufnahme wortgetreu als normalen Text ohne Zeitstempel oder Kommentare.',
+              },
+            ],
+          },
+        ],
+        safetySettings: CHILD_SAFETY_SETTINGS,
+        generationConfig: {
+          temperature: 0.1,
+        },
+      }),
+    },
+    config.requestTimeoutMs
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Google AI Studio audio error (${response.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!text) {
+    throw new Error('Keine Sprache in der Aufnahme erkannt.');
+  }
+
+  return text;
+}
