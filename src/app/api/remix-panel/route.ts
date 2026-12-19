@@ -3,6 +3,14 @@ import type { ComicPanel, HeroAttributes, VibeType, VisualStyle } from '@/types'
 import { checkContentSafety, MAX_DIRECTOR_NOTES_LENGTH, sanitizeText } from '@/lib/contentSafety';
 import { routeImageGeneration } from '@/lib/ai/providerRouter';
 import { checkRateLimit, getClientIdentifier } from '@/lib/rateLimit';
+import { getSessionFromRequest } from '@/lib/auth';
+import {
+  checkBudgetAllowance,
+  estimatePreflightCostEur,
+  getImageUnitCostEur,
+  recordBudgetSpend,
+} from '@/lib/budget';
+import { saveImageAsset } from '@/lib/storage/mediaStorage';
 
 interface RemixPanelRequest {
   originalPanel: ComicPanel;
@@ -18,13 +26,30 @@ const NEGATIVE_PROMPT =
   'nsfw, nude, explicit, gore, violence, inappropriate, low quality, blurry, distorted, text, watermark';
 
 export async function POST(request: Request) {
-  const clientId = getClientIdentifier(request);
+  const session = getSessionFromRequest(request);
+  if (!session.authenticated) {
+    return NextResponse.json(
+      { error: 'Bitte melde dich zuerst mit dem Einladungscode an.' },
+      { status: 401 }
+    );
+  }
+
+  const clientId = session.userId || getClientIdentifier(request);
   const rate = checkRateLimit(`remix:${clientId}`, 30);
 
   if (!rate.allowed) {
     return NextResponse.json(
       { error: 'Zu viele Remix-Anfragen in kurzer Zeit. Bitte warte einen Moment!' },
       { status: 429 }
+    );
+  }
+
+  const estimatedCost = estimatePreflightCostEur('remix-panel', 1);
+  const budgetCheck = await checkBudgetAllowance(session.userId, estimatedCost);
+  if (!budgetCheck.allowed) {
+    return NextResponse.json(
+      { error: budgetCheck.reason, budget: budgetCheck.summary },
+      { status: 402 }
     );
   }
 
@@ -76,10 +101,20 @@ export async function POST(request: Request) {
       variationNote: cleanedVariations || 'Neue Perspektive',
     });
 
+    const persistedUrl = await saveImageAsset(generated.imageUrl, `remix-${original.sequence || 1}`);
+
+    await recordBudgetSpend({
+      userId: session.userId,
+      amountEur: getImageUnitCostEur(generated.provider, generated.model),
+      action: 'remix-panel',
+      provider: generated.provider,
+      model: generated.model,
+    });
+
     const remixedPanel: ComicPanel = {
       ...original,
       id: `panel-${Date.now()}-remix-${newSeed}`,
-      imageUrl: generated.imageUrl,
+      imageUrl: persistedUrl,
       generationMetadata: {
         prompt: modifiedPrompt,
         seed: newSeed,

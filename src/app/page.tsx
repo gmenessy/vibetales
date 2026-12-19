@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { AlertCircle, X } from 'lucide-react';
 import { useStore } from '@/store/useStore';
@@ -10,14 +10,18 @@ import { TechLoader } from '@/components/TechLoader';
 import { ComicViewer } from '@/components/ComicViewer';
 import { ComicGallery } from '@/components/ComicGallery';
 import { AppHeader, type NavTab } from '@/components/AppHeader';
+import { AccessGate } from '@/components/AccessGate';
 import { aiService } from '@/lib/aiService';
-import type { StoryInput, Comic } from '@/types';
+import type { SessionInfo } from '@/lib/auth';
+import type { BudgetSummary } from '@/lib/budget';
+import type { StoryInput, Comic, TweenProfile } from '@/types';
 
 type AppScreen = 'profile-select' | 'story-input' | 'gallery' | 'generating' | 'comic-view';
 
 export default function Home() {
   const {
     _hasHydrated,
+    hydrateFromServer,
     currentProfile,
     setCurrentProfile,
     comics,
@@ -33,6 +37,68 @@ export default function Home() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('story-input');
   const [generationError, setGenerationError] = useState<string | null>(null);
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [budget, setBudget] = useState<BudgetSummary | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  const loadServerData = useCallback(async () => {
+    try {
+      const [profilesRes, comicsRes] = await Promise.all([
+        fetch('/api/profiles'),
+        fetch('/api/comics'),
+      ]);
+
+      if (profilesRes.ok && comicsRes.ok) {
+        const profilesData = (await profilesRes.json()) as { profiles?: TweenProfile[] };
+        const comicsData = (await comicsRes.json()) as { comics?: Comic[] };
+        hydrateFromServer(profilesData.profiles || [], comicsData.comics || []);
+      }
+    } catch (error) {
+      console.warn('Could not load server data:', error);
+    }
+  }, [hydrateFromServer]);
+
+  const refreshBudget = useCallback(async () => {
+    try {
+      const res = await fetch('/api/budget');
+      if (res.ok) {
+        const data = (await res.json()) as { budget?: BudgetSummary };
+        if (data.budget) setBudget(data.budget);
+      }
+    } catch {
+      // Non-critical
+    }
+  }, []);
+
+  // Check friends-circle session & load persisted profiles/comics on mount
+  useEffect(() => {
+    let active = true;
+
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/session');
+        if (res.ok && active) {
+          const data = (await res.json()) as {
+            session: SessionInfo;
+            budget: BudgetSummary | null;
+          };
+          setSession(data.session);
+          setBudget(data.budget);
+          if (data.session.authenticated) {
+            await loadServerData();
+          }
+        }
+      } catch (error) {
+        console.warn('Session check failed:', error);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [loadServerData]);
 
   const profileComics = useMemo(
     () => (currentProfile ? comics.filter((c) => c.profileId === currentProfile.id) : []),
@@ -48,7 +114,6 @@ export default function Home() {
     ? 'comic-view'
     : activeTab;
 
-  // Clear error when switching profiles
   useEffect(() => {
     setGenerationError(null);
   }, [currentProfile?.id]);
@@ -83,6 +148,7 @@ export default function Home() {
 
       addComic(newComic);
       setCurrentComic(newComic);
+      void refreshBudget();
     } catch (error) {
       const message =
         error instanceof Error
@@ -114,19 +180,46 @@ export default function Home() {
     setCurrentProfile(null);
   };
 
+  const handleLogout = async () => {
+    await fetch('/api/auth/session', { method: 'DELETE' });
+    setCurrentComic(null);
+    setCurrentProfile(null);
+    setBudget(null);
+    setSession({
+      authenticated: false,
+      gateEnabled: true,
+      userId: '',
+      displayName: '',
+    });
+  };
+
   const handleBackFromViewer = () => {
     setCurrentComic(null);
     setGenerationStatus(null);
+    void refreshBudget();
   };
 
   // Prevent SSR/localStorage hydration mismatch flicker
-  if (!_hasHydrated) {
+  if (!_hasHydrated || authLoading) {
     return (
       <main className="min-h-screen bg-dark-bg flex items-center justify-center">
         <div className="text-dark-muted font-mono text-sm animate-pulse">
           Lade VibeTales...
         </div>
       </main>
+    );
+  }
+
+  // Friends-circle Access Gate when ACCESS_CODE is enabled
+  if (session && !session.authenticated) {
+    return (
+      <AccessGate
+        onAuthenticated={async (nextSession, nextBudget) => {
+          setSession(nextSession);
+          setBudget(nextBudget);
+          await loadServerData();
+        }}
+      />
     );
   }
 
@@ -137,8 +230,11 @@ export default function Home() {
           profile={currentProfile}
           activeTab={screen === 'comic-view' ? 'comic-view' : activeTab}
           comicCount={profileComics.length}
+          budget={budget}
+          gateEnabled={session?.gateEnabled}
           onNavigate={handleNavigate}
           onSwitchProfile={handleSwitchProfile}
+          onLogout={handleLogout}
         />
       )}
 

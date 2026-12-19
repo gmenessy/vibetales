@@ -6,6 +6,15 @@ import {
   routeStoryboardGeneration,
 } from '@/lib/ai/providerRouter';
 import { checkRateLimit, getClientIdentifier } from '@/lib/rateLimit';
+import { getSessionFromRequest } from '@/lib/auth';
+import {
+  checkBudgetAllowance,
+  estimatePreflightCostEur,
+  getImageUnitCostEur,
+  getStoryboardCostEur,
+  recordBudgetSpend,
+} from '@/lib/budget';
+import { saveImageAsset } from '@/lib/storage/mediaStorage';
 
 interface GenerateComicRequest {
   storyInput: StoryInput;
@@ -22,14 +31,32 @@ function encodeSseEvent(event: string, data: unknown): Uint8Array {
 }
 
 export async function POST(request: Request) {
+  const session = getSessionFromRequest(request);
+  if (!session.authenticated) {
+    return NextResponse.json(
+      { error: 'Bitte melde dich zuerst mit dem Einladungscode an.' },
+      { status: 401 }
+    );
+  }
+
   const maxPerHour = parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '20', 10);
-  const clientId = getClientIdentifier(request);
+  const clientId = session.userId || getClientIdentifier(request);
   const rate = checkRateLimit(`generate:${clientId}`, Number.isFinite(maxPerHour) ? maxPerHour : 20);
 
   if (!rate.allowed) {
     return NextResponse.json(
       { error: 'Zu viele Comic-Anfragen in kurzer Zeit. Bitte warte einen Moment!' },
       { status: 429 }
+    );
+  }
+
+  // Pre-flight yearly budget check (5 EUR per user + 25 EUR global)
+  const estimatedCost = estimatePreflightCostEur('generate-comic', 4);
+  const budgetCheck = await checkBudgetAllowance(session.userId, estimatedCost);
+  if (!budgetCheck.allowed) {
+    return NextResponse.json(
+      { error: budgetCheck.reason, budget: budgetCheck.summary },
+      { status: 402 }
     );
   }
 
@@ -91,6 +118,10 @@ export async function POST(request: Request) {
       );
     }
 
+    let totalActualCostEur = getStoryboardCostEur(storyboard.provider);
+    let lastProvider = storyboard.provider;
+    let lastModel = storyboard.model;
+
     const total = storyboard.scenes.length;
     const panels: ComicPanel[] = [];
 
@@ -121,9 +152,16 @@ export async function POST(request: Request) {
         referenceImageDataUrl: body.heroAvatarUrl,
       });
 
+      totalActualCostEur += getImageUnitCostEur(generated.provider, generated.model);
+      lastProvider = generated.provider;
+      lastModel = generated.model;
+
+      // Persist image to local volume or S3 so URLs stay small and fast
+      const persistedUrl = await saveImageAsset(generated.imageUrl, `panel-${sequence}`);
+
       panels.push({
         id: `panel-${Date.now()}-${sequence}-${seed}`,
-        imageUrl: generated.imageUrl,
+        imageUrl: persistedUrl,
         caption: scene.caption,
         sequence,
         generationMetadata: {
@@ -133,6 +171,14 @@ export async function POST(request: Request) {
         },
       });
     }
+
+    await recordBudgetSpend({
+      userId: session.userId,
+      amountEur: totalActualCostEur,
+      action: 'generate-comic',
+      provider: lastProvider,
+      model: lastModel,
+    });
 
     emitStatus?.({
       phase: 'finalizing',

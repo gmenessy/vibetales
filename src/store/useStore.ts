@@ -2,10 +2,21 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { TweenProfile, Comic, GenerationStatus } from '@/types';
 
+function syncToServer(url: string, init: RequestInit): void {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  }).catch((err) => {
+    console.warn('[Store] Background server sync failed:', err);
+  });
+}
+
 interface StoreState {
   // Hydration state for Next.js SSR safety
   _hasHydrated: boolean;
   setHasHydrated: (hydrated: boolean) => void;
+  hydrateFromServer: (profiles: TweenProfile[], comics: Comic[]) => void;
 
   // Profile management
   profiles: TweenProfile[];
@@ -50,23 +61,49 @@ export const useStore = create<StoreState>()(
 
       setHasHydrated: (hydrated) => set({ _hasHydrated: hydrated }),
 
-      addProfile: (profile) =>
+      hydrateFromServer: (serverProfiles, serverComics) =>
+        set((state) => {
+          const profiles = serverProfiles.length > 0 ? serverProfiles : state.profiles;
+          const comics = serverComics.length > 0 ? serverComics : state.comics;
+          const currentProfile = state.currentProfile
+            ? profiles.find((p) => p.id === state.currentProfile?.id) || null
+            : null;
+          return { profiles, comics, currentProfile };
+        }),
+
+      addProfile: (profile) => {
         set((state) => ({
           profiles: [...state.profiles, profile],
-        })),
+        }));
+        syncToServer('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify(profile),
+        });
+      },
 
       updateProfile: (id, updates) =>
-        set((state) => ({
-          profiles: state.profiles.map((p) =>
+        set((state) => {
+          const updatedProfiles = state.profiles.map((p) =>
             p.id === id ? { ...p, ...updates, updatedAt: new Date() } : p
-          ),
-          currentProfile:
-            state.currentProfile?.id === id
-              ? { ...state.currentProfile, ...updates, updatedAt: new Date() }
-              : state.currentProfile,
-        })),
+          );
+          const updatedTarget = updatedProfiles.find((p) => p.id === id);
+          if (updatedTarget) {
+            syncToServer('/api/profiles', {
+              method: 'POST',
+              body: JSON.stringify(updatedTarget),
+            });
+          }
 
-      deleteProfile: (id) =>
+          return {
+            profiles: updatedProfiles,
+            currentProfile:
+              state.currentProfile?.id === id
+                ? { ...state.currentProfile, ...updates, updatedAt: new Date() }
+                : state.currentProfile,
+          };
+        }),
+
+      deleteProfile: (id) => {
         set((state) => {
           const remainingProfiles = state.profiles.filter((p) => p.id !== id);
           const remainingComics = state.comics.filter((c) => c.profileId !== id);
@@ -79,7 +116,11 @@ export const useStore = create<StoreState>()(
             currentProfile: isCurrentDeleted ? null : state.currentProfile,
             currentComic: isCurrentComicDeleted ? null : state.currentComic,
           };
-        }),
+        });
+        syncToServer(`/api/profiles/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+      },
 
       setCurrentProfile: (profile) =>
         set({
@@ -87,12 +128,17 @@ export const useStore = create<StoreState>()(
           currentComic: null,
         }),
 
-      addComic: (comic) =>
+      addComic: (comic) => {
         set((state) => ({
           comics: [comic, ...state.comics],
-        })),
+        }));
+        syncToServer('/api/comics', {
+          method: 'POST',
+          body: JSON.stringify(comic),
+        });
+      },
 
-      updateComic: (id, updates) =>
+      updateComic: (id, updates) => {
         set((state) => ({
           comics: state.comics.map((c) =>
             c.id === id ? { ...c, ...updates } : c
@@ -101,13 +147,22 @@ export const useStore = create<StoreState>()(
             state.currentComic?.id === id
               ? { ...state.currentComic, ...updates }
               : state.currentComic,
-        })),
+        }));
+        syncToServer(`/api/comics/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(updates),
+        });
+      },
 
-      deleteComic: (id) =>
+      deleteComic: (id) => {
         set((state) => ({
           comics: state.comics.filter((c) => c.id !== id),
           currentComic: state.currentComic?.id === id ? null : state.currentComic,
-        })),
+        }));
+        syncToServer(`/api/comics/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+      },
 
       setCurrentComic: (comic) => set({ currentComic: comic }),
 

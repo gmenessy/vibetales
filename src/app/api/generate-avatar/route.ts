@@ -5,6 +5,14 @@ import { sanitizeText } from '@/lib/contentSafety';
 import { VISUAL_STYLES } from '@/lib/styles';
 import { routeImageGeneration } from '@/lib/ai/providerRouter';
 import { checkRateLimit, getClientIdentifier } from '@/lib/rateLimit';
+import { getSessionFromRequest } from '@/lib/auth';
+import {
+  checkBudgetAllowance,
+  estimatePreflightCostEur,
+  getImageUnitCostEur,
+  recordBudgetSpend,
+} from '@/lib/budget';
+import { saveImageAsset } from '@/lib/storage/mediaStorage';
 
 interface GenerateAvatarRequest {
   heroAttributes: HeroAttributes;
@@ -13,13 +21,30 @@ interface GenerateAvatarRequest {
 }
 
 export async function POST(request: Request) {
-  const clientId = getClientIdentifier(request);
+  const session = getSessionFromRequest(request);
+  if (!session.authenticated) {
+    return NextResponse.json(
+      { error: 'Bitte melde dich zuerst mit dem Einladungscode an.' },
+      { status: 401 }
+    );
+  }
+
+  const clientId = session.userId || getClientIdentifier(request);
   const rate = checkRateLimit(`avatar:${clientId}`, 20);
 
   if (!rate.allowed) {
     return NextResponse.json(
       { error: 'Zu viele Avatar-Anfragen. Bitte warte kurz!' },
       { status: 429 }
+    );
+  }
+
+  const estimatedCost = estimatePreflightCostEur('generate-avatar', 1);
+  const budgetCheck = await checkBudgetAllowance(session.userId, estimatedCost);
+  if (!budgetCheck.allowed) {
+    return NextResponse.json(
+      { error: budgetCheck.reason, budget: budgetCheck.summary },
+      { status: 402 }
     );
   }
 
@@ -54,8 +79,18 @@ export async function POST(request: Request) {
       seed,
     });
 
+    const persistedUrl = await saveImageAsset(generated.imageUrl, 'avatar');
+
+    await recordBudgetSpend({
+      userId: session.userId,
+      amountEur: getImageUnitCostEur(generated.provider, generated.model),
+      action: 'generate-avatar',
+      provider: generated.provider,
+      model: generated.model,
+    });
+
     return NextResponse.json({
-      avatarUrl: generated.imageUrl,
+      avatarUrl: persistedUrl,
       provider: generated.provider,
       model: generated.model,
     });
