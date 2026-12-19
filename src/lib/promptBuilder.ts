@@ -1,8 +1,9 @@
-import type { HeroAttributes, StoryInput, VisualStyle, VibeType } from '@/types';
+import type { HeroAttributes, StoryInput, VisualStyle } from '@/types';
 import { getStylePromptKeywords, getVibePromptModifiers } from './styles';
 
 export interface ComicPrompt {
   panelNumber: number;
+  scene: string;
   prompt: string;
   negativePrompt: string;
 }
@@ -45,11 +46,20 @@ export function buildHeroDescription(attributes: HeroAttributes): string {
 }
 
 export function splitStoryIntoScenes(storyText: string, targetPanels: number = 4): string[] {
+  const trimmed = storyText.trim();
+  if (!trimmed) {
+    return [];
+  }
+
   // Simple scene splitting - in production, use NLP or LLM for better splitting
-  const sentences = storyText
+  const sentences = trimmed
     .split(/[.!?]+/)
-    .map(s => s.trim())
-    .filter(s => s.length > 0);
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  if (sentences.length === 0) {
+    return [trimmed];
+  }
 
   if (sentences.length <= targetPanels) {
     return sentences;
@@ -126,6 +136,7 @@ export function buildComicPrompts(
 
     return {
       panelNumber: index + 1,
+      scene,
       prompt: promptParts,
       negativePrompt,
     };

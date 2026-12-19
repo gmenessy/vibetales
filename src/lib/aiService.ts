@@ -1,21 +1,28 @@
-import type { StoryInput, HeroAttributes, ComicPanel, GenerationStatus } from '@/types';
-import { buildComicPrompts, buildAvatarPreviewPrompt } from './promptBuilder';
+import type {
+  StoryInput,
+  HeroAttributes,
+  ComicPanel,
+  GenerationStatus,
+  VisualStyle,
+  VibeType,
+} from '@/types';
+import { validateStoryInput } from './contentSafety';
+import { renderComicPanelSvg } from './comicRenderer';
 
 export type StatusCallback = (status: GenerationStatus) => void;
 
-// Mock service for development - replace with real API integration
+export interface RemixContext {
+  heroName?: string;
+  heroAttributes?: Partial<HeroAttributes>;
+  style?: VisualStyle;
+  vibe?: VibeType;
+  totalPanels?: number;
+}
+
 export class AIService {
-  private apiKey: string | null = null;
-
-  constructor(apiKey?: string) {
-    this.apiKey = apiKey || null;
-  }
-
   /**
-   * Generate comic panels from story input
-   * In production, this would call:
-   * - OpenAI DALL-E, Midjourney, Stable Diffusion, or similar for image generation
-   * - OpenAI Whisper or Google Speech-to-Text for voice input
+   * Generate comic panels via the server-side /api/generate-comic pipeline.
+   * API credentials stay strictly server-side (OPENAI_API_KEY env var).
    */
   async generateComic(
     storyInput: StoryInput,
@@ -23,50 +30,51 @@ export class AIService {
     heroName: string,
     onStatusUpdate: StatusCallback
   ): Promise<ComicPanel[]> {
-    // Build prompts
+    const validation = validateStoryInput(storyInput);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Ungültige Eingabe.');
+    }
+
     onStatusUpdate({
       phase: 'initializing',
       message: 'Initialisiere KI-Pipeline...',
-      progress: 5,
+      progress: 10,
     });
 
-    await this.delay(800);
+    await this.delay(350);
 
     onStatusUpdate({
       phase: 'processing-text',
-      message: 'Analysiere deine Geschichte...',
-      progress: 15,
+      message: 'Prüfe Story & erstelle Szenen-Prompts...',
+      progress: 30,
     });
 
-    const prompts = buildComicPrompts(storyInput, heroAttributes, heroName);
-
-    await this.delay(1000);
-
-    onStatusUpdate({
-      phase: 'generating-panels',
-      message: 'Generiere Comic-Panels...',
-      progress: 25,
-      totalPanels: prompts.length,
-      currentPanel: 0,
+    const response = await fetch('/api/generate-comic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storyInput,
+        heroAttributes,
+        heroName,
+      }),
     });
 
-    // Generate each panel
-    const panels: ComicPanel[] = [];
+    const payload = (await response.json()) as { panels?: ComicPanel[]; error?: string };
 
-    for (let i = 0; i < prompts.length; i++) {
+    if (!response.ok || !payload.panels) {
+      throw new Error(payload.error || 'Comic konnte nicht erstellt werden.');
+    }
+
+    const total = payload.panels.length;
+    for (let i = 0; i < total; i++) {
       onStatusUpdate({
         phase: 'generating-panels',
-        message: `Generiere Panel ${i + 1}/${prompts.length}...`,
-        progress: 25 + (60 / prompts.length) * i,
+        message: `Rendere Panel ${i + 1}/${total}...`,
+        progress: 35 + Math.round(((i + 1) / total) * 50),
         currentPanel: i + 1,
-        totalPanels: prompts.length,
+        totalPanels: total,
       });
-
-      // In production: Call image generation API here
-      const panel = await this.generatePanel(prompts[i].prompt, prompts[i].negativePrompt, i);
-      panels.push(panel);
-
-      await this.delay(1500);
+      await this.delay(300);
     }
 
     onStatusUpdate({
@@ -75,7 +83,7 @@ export class AIService {
       progress: 95,
     });
 
-    await this.delay(500);
+    await this.delay(250);
 
     onStatusUpdate({
       phase: 'complete',
@@ -83,116 +91,59 @@ export class AIService {
       progress: 100,
     });
 
-    return panels;
+    return payload.panels;
   }
 
   /**
-   * Generate a single panel (or regenerate)
-   */
-  async generatePanel(prompt: string, negativePrompt: string, sequence: number): Promise<ComicPanel> {
-    // Mock implementation - replace with real API call
-    // Example: const response = await openai.images.generate({ prompt, model: "dall-e-3" });
-
-    return {
-      id: `panel-${Date.now()}-${sequence}`,
-      imageUrl: this.getMockImageUrl(sequence),
-      caption: this.extractCaptionFromPrompt(prompt),
-      sequence,
-      generationMetadata: {
-        prompt,
-        model: 'mock-model-v1',
-        seed: Math.floor(Math.random() * 1000000),
-      },
-    };
-  }
-
-  /**
-   * Regenerate a specific panel (Remix feature)
+   * Regenerate a specific panel via the server-side /api/remix-panel route.
    */
   async remixPanel(
     originalPanel: ComicPanel,
-    variations?: string
+    variations?: string,
+    context?: RemixContext
   ): Promise<ComicPanel> {
-    const modifiedPrompt = variations
-      ? `${originalPanel.generationMetadata?.prompt}, ${variations}`
-      : originalPanel.generationMetadata?.prompt || '';
+    const response = await fetch('/api/remix-panel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        originalPanel,
+        variations,
+        ...context,
+      }),
+    });
 
-    // Slightly modify the seed for variation
-    const newSeed = (originalPanel.generationMetadata?.seed || 0) + 1;
+    const payload = (await response.json()) as { panel?: ComicPanel; error?: string };
 
-    await this.delay(2000);
+    if (!response.ok || !payload.panel) {
+      throw new Error(payload.error || 'Remix fehlgeschlagen. Bitte versuche es erneut.');
+    }
 
-    return {
-      ...originalPanel,
-      id: `panel-${Date.now()}-remix`,
-      imageUrl: this.getMockImageUrl(originalPanel.sequence, true),
-      generationMetadata: {
-        ...originalPanel.generationMetadata!,
-        prompt: modifiedPrompt,
-        seed: newSeed,
-      },
-    };
+    return payload.panel;
   }
 
   /**
-   * Generate avatar preview for style selection
+   * Generate stylized avatar preview locally as SVG data URL.
    */
   async generateAvatarPreview(
     heroAttributes: HeroAttributes,
-    style: string,
+    style: VisualStyle,
     heroName: string
   ): Promise<string> {
-    const prompt = buildAvatarPreviewPrompt(heroAttributes, style as any, heroName);
-
-    await this.delay(1500);
-
-    // Mock implementation
-    return this.getMockAvatarUrl(style);
-  }
-
-  /**
-   * Transcribe speech to text (for voice input)
-   * In production: Use OpenAI Whisper, Google Cloud Speech-to-Text, etc.
-   */
-  async transcribeSpeech(audioBlob: Blob): Promise<string> {
-    // Mock implementation
-    await this.delay(1000);
-    return "Dies ist eine Test-Transkription. In der Produktion würde hier die echte Spracherkennung greifen.";
-  }
-
-  // Helper methods for mock data
-  private getMockImageUrl(sequence: number, isRemix: boolean = false): string {
-    // Use placeholder service
-    const seed = isRemix ? `remix-${sequence}` : `panel-${sequence}`;
-    return `https://picsum.photos/seed/${seed}/800/600`;
-  }
-
-  private getMockAvatarUrl(style: string): string {
-    return `https://picsum.photos/seed/${style}-avatar/400/400`;
-  }
-
-  private extractCaptionFromPrompt(prompt: string): string {
-    // Extract a reasonable caption from the prompt
-    // In production, this could be generated by an LLM
-    const parts = prompt.split(',');
-    return parts[1]?.trim() || parts[0]?.trim() || '';
+    return renderComicPanelSvg({
+      scene: `${heroName} ist bereit für das nächste Abenteuer!`,
+      heroName,
+      heroAttributes,
+      style,
+      vibe: 'epic',
+      sequence: 1,
+      totalPanels: 1,
+      seed: 42,
+    });
   }
 
   private delay(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
 
-// Singleton instance
 export const aiService = new AIService();
-
-// Configuration helpers
-export function setApiKey(key: string) {
-  // In production: Store securely, validate, etc.
-  localStorage.setItem('vibetales-api-key', key);
-}
-
-export function getApiKey(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('vibetales-api-key');
-}

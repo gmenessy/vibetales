@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mic,
@@ -11,12 +11,50 @@ import {
   Send,
   ChevronDown,
   ChevronUp,
+  RefreshCw,
 } from 'lucide-react';
-import type { VibeType, VisualStyle, StoryInput } from '@/types';
+import type { VibeType, VisualStyle, StoryInput, StorySpark } from '@/types';
 import { useStore } from '@/store/useStore';
 import { getRandomSpark } from '@/lib/storySparks';
 import { VISUAL_STYLES, VIBE_DEFINITIONS } from '@/lib/styles';
-import { aiService } from '@/lib/aiService';
+import { MIN_STORY_LENGTH, MAX_STORY_LENGTH } from '@/lib/contentSafety';
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      0: { transcript: string };
+    };
+  };
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
 
 interface StoryInputModuleProps {
   onSubmit: (input: StoryInput) => void;
@@ -25,6 +63,7 @@ interface StoryInputModuleProps {
 export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
   const { currentProfile } = useStore();
   const [storyText, setStoryText] = useState('');
+  const [interimTranscript, setInterimTranscript] = useState('');
   const [vibe, setVibe] = useState<VibeType>('epic');
   const [style, setStyle] = useState<VisualStyle>(
     currentProfile?.preferredStyle || 'anime'
@@ -32,61 +71,115 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
   const [directorNotes, setDirectorNotes] = useState('');
   const [showDirectorNotes, setShowDirectorNotes] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [currentSpark, setCurrentSpark] = useState<string | null>(null);
-  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
+  const [currentSpark, setCurrentSpark] = useState<StorySpark | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  // Sync preferred style when profile changes
+  useEffect(() => {
+    if (currentProfile?.preferredStyle) {
+      setStyle(currentProfile.preferredStyle);
+    }
+  }, [currentProfile?.preferredStyle]);
+
+  // Clean up speech recognition on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   const handleStorySpark = () => {
-    const spark = getRandomSpark(currentProfile?.heroAttributes.age);
-    setCurrentSpark(spark.question);
+    const spark = getRandomSpark(currentProfile?.heroAttributes.age, currentSpark?.id);
+    setCurrentSpark(spark);
   };
 
-  const handleStartRecording = async () => {
+  const handleStartRecording = () => {
+    setVoiceMessage(null);
+    const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+
+    if (!SpeechRecognitionCtor) {
+      setVoiceMessage(
+        'Spracherkennung wird in diesem Browser leider nicht unterstützt. Tippe deine Story einfach direkt ins Textfeld!'
+      );
+      return;
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
-      audioChunksRef.current = [];
+      const recognition = new SpeechRecognitionCtor();
+      recognition.lang = 'de-DE';
+      recognition.continuous = true;
+      recognition.interimResults = true;
 
-      mediaRecorder.ondataavailable = (event) => {
-        audioChunksRef.current.push(event.data);
-      };
+      recognition.onresult = (event) => {
+        let finalText = '';
+        let interimText = '';
 
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        setIsTranscribing(true);
-
-        try {
-          const transcription = await aiService.transcribeSpeech(audioBlob);
-          setStoryText((prev) => (prev ? `${prev} ${transcription}` : transcription));
-        } catch (error) {
-          console.error('Transcription error:', error);
-        } finally {
-          setIsTranscribing(false);
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            finalText += transcript;
+          } else {
+            interimText += transcript;
+          }
         }
 
-        stream.getTracks().forEach((track) => track.stop());
+        if (finalText.trim()) {
+          setStoryText((prev) =>
+            prev.trim() ? `${prev.trim()} ${finalText.trim()}` : finalText.trim()
+          );
+        }
+        setInterimTranscript(interimText);
       };
 
-      mediaRecorder.start();
-      setIsRecording(true);
-    } catch (error) {
-      console.error('Error accessing microphone:', error);
-      alert('Mikrofon-Zugriff fehlgeschlagen. Bitte überprüfe die Berechtigungen.');
-    }
-  };
+      recognition.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceMessage(
+            'Mikrofon-Zugriff wurde blockiert. Bitte erlaube das Mikrofon in den Browser-Einstellungen.'
+          );
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          setVoiceMessage(`Spracherkennung unterbrochen (${event.error}). Bitte versuche es erneut.`);
+        }
+        setIsRecording(false);
+        setInterimTranscript('');
+      };
 
-  const handleStopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
+      recognition.onend = () => {
+        setIsRecording(false);
+        setInterimTranscript('');
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+      setIsRecording(true);
+    } catch {
+      setVoiceMessage('Spracherkennung konnte nicht gestartet werden.');
       setIsRecording(false);
     }
   };
 
+  const handleStopRecording = () => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+    setIsRecording(false);
+    setInterimTranscript('');
+  };
+
+  const trimmedLength = storyText.trim().length;
+  const canSubmit = trimmedLength >= MIN_STORY_LENGTH && Boolean(currentProfile);
+
   const handleSubmit = () => {
-    if (!currentProfile || !storyText.trim()) return;
+    if (!currentProfile || !canSubmit) return;
+
+    if (isRecording) {
+      handleStopRecording();
+    }
 
     const input: StoryInput = {
       profileId: currentProfile.id,
@@ -94,16 +187,14 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
       vibe,
       style,
       directorNotes: directorNotes.trim() || undefined,
-      sparkUsed: currentSpark || undefined,
+      sparkUsed: currentSpark?.id,
     };
 
     onSubmit(input);
   };
 
-  const canSubmit = storyText.trim().length > 10 && currentProfile;
-
   return (
-    <div className="min-h-screen bg-dark-bg p-8">
+    <div className="min-h-[calc(100vh-72px)] bg-dark-bg p-6 md:p-8">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -111,7 +202,7 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
       >
         {/* Header */}
         <div className="text-center mb-8">
-          <h1 className="text-4xl font-bold text-dark-text mb-2">
+          <h1 className="text-3xl md:text-4xl font-bold text-dark-text mb-2">
             Erzähl deine Story, <span className="text-glow-cyan">{currentProfile?.name}</span>
           </h1>
           <p className="text-dark-muted">
@@ -121,14 +212,14 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
 
         {/* Story Spark */}
         <motion.div
-          initial={{ scale: 0.95 }}
+          initial={{ scale: 0.98 }}
           animate={{ scale: 1 }}
           className="mb-6"
         >
           <AnimatePresence mode="wait">
             {currentSpark ? (
               <motion.div
-                key="spark-active"
+                key={currentSpark.id}
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 10 }}
@@ -137,31 +228,45 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
                 <div className="flex items-start gap-4">
                   <Sparkles className="w-6 h-6 text-vibe-epic flex-shrink-0 mt-1" />
                   <div className="flex-1">
-                    <h3 className="text-lg font-bold text-dark-text mb-2">
+                    <h3 className="text-sm uppercase tracking-wider font-bold text-vibe-epic mb-1">
                       Story Spark
                     </h3>
-                    <p className="text-dark-text text-lg">{currentSpark}</p>
+                    <p className="text-dark-text text-lg font-medium">{currentSpark.question}</p>
                   </div>
-                  <button
-                    onClick={() => setCurrentSpark(null)}
-                    className="text-dark-muted hover:text-dark-text transition-colors"
-                  >
-                    ×
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleStorySpark}
+                      aria-label="Nächsten Story Spark anzeigen"
+                      title="Nächster Spark"
+                      className="min-h-[44px] min-w-[44px] p-2 rounded-lg bg-dark-bg/60 hover:bg-dark-bg text-dark-text transition-colors flex items-center justify-center"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentSpark(null)}
+                      aria-label="Story Spark schließen"
+                      className="min-h-[44px] min-w-[44px] p-2 rounded-lg bg-dark-bg/60 hover:bg-dark-bg text-dark-muted hover:text-dark-text transition-colors text-xl leading-none"
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
               </motion.div>
             ) : (
               <motion.button
+                type="button"
                 key="spark-button"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 onClick={handleStorySpark}
-                className="w-full bg-dark-surface border-2 border-dark-border rounded-xl p-6 hover:border-vibe-epic hover:bg-dark-elevated transition-all group"
+                className="w-full min-h-[56px] bg-dark-surface border-2 border-dark-border rounded-xl p-5 hover:border-vibe-epic hover:bg-dark-elevated transition-all group"
               >
                 <div className="flex items-center justify-center gap-3">
                   <Sparkles className="w-6 h-6 text-dark-muted group-hover:text-vibe-epic transition-colors" />
-                  <span className="text-lg font-semibold text-dark-text">
+                  <span className="text-base md:text-lg font-semibold text-dark-text">
                     Brauchst du Inspiration? Klick für einen Story Spark!
                   </span>
                 </div>
@@ -175,16 +280,16 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
           {/* Voice Recording */}
           <div className="flex items-center gap-4 mb-4">
             <button
+              type="button"
               onClick={isRecording ? handleStopRecording : handleStartRecording}
-              disabled={isTranscribing}
+              aria-label={isRecording ? 'Sprachaufnahme stoppen' : 'Sprachaufnahme starten'}
               className={`
-                p-4 rounded-full transition-all
+                min-w-[56px] min-h-[56px] p-4 rounded-full transition-all flex items-center justify-center
                 ${
                   isRecording
                     ? 'bg-red-500 hover:bg-red-600 animate-pulse'
                     : 'bg-glow-cyan hover:bg-glow-cyan/90'
                 }
-                disabled:opacity-50 disabled:cursor-not-allowed
               `}
             >
               {isRecording ? (
@@ -194,38 +299,47 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
               )}
             </button>
             <div className="flex-1">
-              {isTranscribing ? (
-                <p className="text-dark-muted animate-pulse">
-                  Transkribiere deine Aufnahme...
-                </p>
-              ) : isRecording ? (
-                <p className="text-red-500 font-semibold">
-                  🔴 Aufnahme läuft... Klick nochmal zum Stoppen
-                </p>
+              {isRecording ? (
+                <div>
+                  <p className="text-red-400 font-semibold">
+                    🔴 Aufnahme läuft (Deutsch)... Klick nochmal zum Stoppen
+                  </p>
+                  {interimTranscript && (
+                    <p className="text-sm text-glow-cyan italic mt-1">
+                      „{interimTranscript}“
+                    </p>
+                  )}
+                </div>
               ) : (
                 <p className="text-dark-muted">
-                  Halte die Mikrofon-Taste gedrückt oder klicke zum Aufnehmen
+                  Klicke auf das Mikrofon für Live-Spracheingabe oder tippe deine Geschichte
                 </p>
               )}
             </div>
           </div>
 
+          {voiceMessage && (
+            <div className="mb-4 px-4 py-3 rounded-xl bg-dark-elevated border border-vibe-adventure/60 text-sm text-dark-text">
+              {voiceMessage}
+            </div>
+          )}
+
           {/* Text Input */}
           <textarea
             value={storyText}
-            onChange={(e) => setStoryText(e.target.value)}
-            placeholder="Oder schreib deine Geschichte hier... Was ist heute passiert?"
-            rows={8}
+            onChange={(e) => setStoryText(e.target.value.slice(0, MAX_STORY_LENGTH))}
+            placeholder="Oder schreib deine Geschichte hier... Was ist heute passiert? Tipp: Trenne einzelne Szenen mit Punkten!"
+            rows={7}
             className="w-full bg-dark-bg border-2 border-dark-border rounded-xl p-4 text-dark-text placeholder-dark-muted focus:border-glow-cyan focus:outline-none resize-none transition-colors"
           />
 
           <div className="flex items-center justify-between mt-2">
             <p className="text-sm text-dark-muted">
-              {storyText.length} Zeichen
+              {trimmedLength} / {MAX_STORY_LENGTH} Zeichen
             </p>
-            {storyText.length > 0 && storyText.length < 10 && (
+            {trimmedLength > 0 && trimmedLength < MIN_STORY_LENGTH && (
               <p className="text-sm text-vibe-funny">
-                Erzähl uns ein bisschen mehr!
+                Noch {MIN_STORY_LENGTH - trimmedLength} Zeichen — erzähl uns ein bisschen mehr!
               </p>
             )}
           </div>
@@ -240,17 +354,18 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
             </h3>
           </div>
 
-          <div className="grid grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {(Object.keys(VIBE_DEFINITIONS) as VibeType[]).map((vibeKey) => {
               const vibeDef = VIBE_DEFINITIONS[vibeKey];
               const isSelected = vibe === vibeKey;
 
               return (
                 <button
+                  type="button"
                   key={vibeKey}
                   onClick={() => setVibe(vibeKey)}
                   className={`
-                    p-4 rounded-xl border-2 transition-all
+                    min-h-[88px] p-4 rounded-xl border-2 transition-all
                     ${
                       isSelected
                         ? 'border-current bg-dark-elevated shadow-lg'
@@ -281,17 +396,18 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
             Comic-Style
           </h3>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
             {(Object.keys(VISUAL_STYLES) as VisualStyle[]).map((styleKey) => {
               const styleDef = VISUAL_STYLES[styleKey];
               const isSelected = style === styleKey;
 
               return (
                 <button
+                  type="button"
                   key={styleKey}
                   onClick={() => setStyle(styleKey)}
                   className={`
-                    p-4 rounded-xl border-2 transition-all text-left
+                    min-h-[84px] p-4 rounded-xl border-2 transition-all text-left
                     ${
                       isSelected
                         ? 'border-glow-purple bg-dark-elevated shadow-lg shadow-glow-purple/20'
@@ -312,8 +428,9 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
         {/* Director Notes (Advanced) */}
         <div className="bg-dark-surface border-2 border-dark-border rounded-2xl p-6 mb-6">
           <button
+            type="button"
             onClick={() => setShowDirectorNotes(!showDirectorNotes)}
-            className="w-full flex items-center justify-between text-left"
+            className="w-full min-h-[44px] flex items-center justify-between text-left"
           >
             <div className="flex items-center gap-2">
               <Settings className="w-5 h-5 text-glow-purple" />
@@ -338,7 +455,7 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
               >
                 <p className="text-sm text-dark-muted mt-4 mb-3">
                   Hier kannst du der KI direkte Anweisungen geben, wie dein Comic aussehen soll.
-                  Z.B. "Mach den Hintergrund düsterer" oder "Mehr Action!"
+                  Z.B. &bdquo;Mach den Hintergrund düsterer&ldquo; oder &bdquo;Mehr Action!&ldquo;
                 </p>
                 <textarea
                   value={directorNotes}
@@ -354,12 +471,13 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
 
         {/* Submit Button */}
         <motion.button
+          type="button"
           onClick={handleSubmit}
           disabled={!canSubmit}
           whileHover={canSubmit ? { scale: 1.02 } : {}}
           whileTap={canSubmit ? { scale: 0.98 } : {}}
           className={`
-            w-full py-6 rounded-2xl font-bold text-lg transition-all
+            w-full py-5 md:py-6 rounded-2xl font-bold text-lg transition-all
             flex items-center justify-center gap-3
             ${
               canSubmit

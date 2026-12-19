@@ -4,11 +4,11 @@
 
 @layer base {
   * {
-    @apply border-border;
+    @apply border-dark-border;
   }
 
   html {
-    @apply dark;
+    color-scheme: dark;
   }
 
   body {
@@ -192,4 +192,17 @@ button, .no-select {
 .min-h-screen {
   min-height: 100vh;
   min-height: 100dvh; /* Dynamic viewport height for mobile */
+}
+
+/* Print / PDF Comic Export optimization */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0a0e1a !important;
+  }
+
+  .break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

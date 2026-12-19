@@ -28,7 +28,7 @@ export function ProfileCreation({ onComplete }: ProfileCreationProps) {
   const handleComplete = () => {
     const newProfile: TweenProfile = {
       id: `profile-${Date.now()}`,
-      name,
+      name: name.trim(),
       heroAttributes: attributes,
       preferredStyle,
       createdAt: new Date(),
@@ -100,15 +100,26 @@ export function ProfileCreation({ onComplete }: ProfileCreationProps) {
                 type="number"
                 min={8}
                 max={13}
-                value={attributes.age}
-                onChange={(e) => setAttributes({ ...attributes, age: parseInt(e.target.value) })}
+                value={Number.isNaN(attributes.age) ? '' : attributes.age}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  setAttributes({
+                    ...attributes,
+                    age: Number.isNaN(parsed) ? 0 : parsed,
+                  });
+                }}
                 className="w-full px-4 py-3 bg-dark-surface border-2 border-dark-border rounded-xl text-dark-text focus:border-glow-cyan focus:outline-none transition-colors"
               />
+              {(attributes.age < 8 || attributes.age > 13) && (
+                <p className="text-sm text-vibe-funny mt-2">
+                  Bitte gib ein Alter zwischen 8 und 13 Jahren ein.
+                </p>
+              )}
             </div>
 
             <button
               onClick={() => setStep(2)}
-              disabled={!name || attributes.age < 8 || attributes.age > 13}
+              disabled={!name.trim() || Number.isNaN(attributes.age) || attributes.age < 8 || attributes.age > 13}
               className="w-full py-4 bg-glow-cyan text-dark-bg font-bold rounded-xl hover:bg-glow-cyan/90 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
             >
               Weiter

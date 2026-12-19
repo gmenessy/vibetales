@@ -113,13 +113,20 @@ export const STORY_SPARKS: StorySpark[] = [
   },
 ];
 
-export function getRandomSpark(age?: number): StorySpark {
+export function getRandomSpark(age?: number, excludeId?: string): StorySpark {
   let eligibleSparks = STORY_SPARKS;
 
-  if (age) {
-    eligibleSparks = STORY_SPARKS.filter(
+  if (typeof age === 'number' && !Number.isNaN(age)) {
+    const filtered = STORY_SPARKS.filter(
       (spark) => age >= spark.ageRange[0] && age <= spark.ageRange[1]
     );
+    if (filtered.length > 0) {
+      eligibleSparks = filtered;
+    }
+  }
+
+  if (excludeId && eligibleSparks.length > 1) {
+    eligibleSparks = eligibleSparks.filter((spark) => spark.id !== excludeId);
   }
 
   const randomIndex = Math.floor(Math.random() * eligibleSparks.length);

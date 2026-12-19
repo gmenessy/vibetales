@@ -3,11 +3,16 @@ import { persist } from 'zustand/middleware';
 import type { TweenProfile, Comic, GenerationStatus } from '@/types';
 
 interface StoreState {
+  // Hydration state for Next.js SSR safety
+  _hasHydrated: boolean;
+  setHasHydrated: (hydrated: boolean) => void;
+
   // Profile management
   profiles: TweenProfile[];
   currentProfile: TweenProfile | null;
   addProfile: (profile: TweenProfile) => void;
   updateProfile: (id: string, updates: Partial<TweenProfile>) => void;
+  deleteProfile: (id: string) => void;
   setCurrentProfile: (profile: TweenProfile | null) => void;
 
   // Comic management
@@ -15,6 +20,7 @@ interface StoreState {
   currentComic: Comic | null;
   addComic: (comic: Comic) => void;
   updateComic: (id: string, updates: Partial<Comic>) => void;
+  deleteComic: (id: string) => void;
   setCurrentComic: (comic: Comic | null) => void;
 
   // Generation status
@@ -28,11 +34,12 @@ interface StoreState {
 }
 
 const initialState = {
-  profiles: [],
-  currentProfile: null,
-  comics: [],
-  currentComic: null,
-  generationStatus: null,
+  _hasHydrated: false,
+  profiles: [] as TweenProfile[],
+  currentProfile: null as TweenProfile | null,
+  comics: [] as Comic[],
+  currentComic: null as Comic | null,
+  generationStatus: null as GenerationStatus | null,
   isGenerating: false,
 };
 
@@ -40,6 +47,8 @@ export const useStore = create<StoreState>()(
   persist(
     (set) => ({
       ...initialState,
+
+      setHasHydrated: (hydrated) => set({ _hasHydrated: hydrated }),
 
       addProfile: (profile) =>
         set((state) => ({
@@ -57,8 +66,26 @@ export const useStore = create<StoreState>()(
               : state.currentProfile,
         })),
 
+      deleteProfile: (id) =>
+        set((state) => {
+          const remainingProfiles = state.profiles.filter((p) => p.id !== id);
+          const remainingComics = state.comics.filter((c) => c.profileId !== id);
+          const isCurrentDeleted = state.currentProfile?.id === id;
+          const isCurrentComicDeleted = state.currentComic?.profileId === id;
+
+          return {
+            profiles: remainingProfiles,
+            comics: remainingComics,
+            currentProfile: isCurrentDeleted ? null : state.currentProfile,
+            currentComic: isCurrentComicDeleted ? null : state.currentComic,
+          };
+        }),
+
       setCurrentProfile: (profile) =>
-        set({ currentProfile: profile }),
+        set({
+          currentProfile: profile,
+          currentComic: null,
+        }),
 
       addComic: (comic) =>
         set((state) => ({
@@ -76,16 +103,23 @@ export const useStore = create<StoreState>()(
               : state.currentComic,
         })),
 
-      setCurrentComic: (comic) =>
-        set({ currentComic: comic }),
+      deleteComic: (id) =>
+        set((state) => ({
+          comics: state.comics.filter((c) => c.id !== id),
+          currentComic: state.currentComic?.id === id ? null : state.currentComic,
+        })),
 
-      setGenerationStatus: (status) =>
-        set({ generationStatus: status }),
+      setCurrentComic: (comic) => set({ currentComic: comic }),
 
-      setIsGenerating: (isGenerating) =>
-        set({ isGenerating }),
+      setGenerationStatus: (status) => set({ generationStatus: status }),
 
-      reset: () => set(initialState),
+      setIsGenerating: (isGenerating) => set({ isGenerating }),
+
+      reset: () =>
+        set({
+          ...initialState,
+          _hasHydrated: true,
+        }),
     }),
     {
       name: 'vibetales-storage',
@@ -94,6 +128,9 @@ export const useStore = create<StoreState>()(
         currentProfile: state.currentProfile,
         comics: state.comics,
       }),
+      onRehydrateStorage: () => (state) => {
+        state?.setHasHydrated(true);
+      },
     }
   )
 );

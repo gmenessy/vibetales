@@ -1,5 +1,6 @@
 'use client';
 
+import { useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Cpu, Zap, Image, CheckCircle, AlertCircle } from 'lucide-react';
 import type { GenerationStatus } from '@/types';
@@ -8,7 +9,27 @@ interface TechLoaderProps {
   status: GenerationStatus;
 }
 
+const TECH_MESSAGES = [
+  '// Initializing neural networks...',
+  '// Loading style models...',
+  '// Parsing story semantics...',
+  '// Optimizing prompt embeddings...',
+  '// Generating latent representations...',
+  '// Rendering pixel matrices...',
+  '// Applying style transfer...',
+  '// Finalizing output pipeline...',
+];
+
 export function TechLoader({ status }: TechLoaderProps) {
+  const timestampsRef = useRef<Record<string, string>>({});
+
+  const getTimestamp = (key: string) => {
+    if (!timestampsRef.current[key]) {
+      timestampsRef.current[key] = new Date().toLocaleTimeString('de-DE');
+    }
+    return timestampsRef.current[key];
+  };
+
   const getPhaseIcon = () => {
     switch (status.phase) {
       case 'initializing':
@@ -47,16 +68,10 @@ export function TechLoader({ status }: TechLoaderProps) {
     }
   };
 
-  const techMessages = [
-    '// Initializing neural networks...',
-    '// Loading style models...',
-    '// Parsing story semantics...',
-    '// Optimizing prompt embeddings...',
-    '// Generating latent representations...',
-    '// Rendering pixel matrices...',
-    '// Applying style transfer...',
-    '// Finalizing output pipeline...',
-  ];
+  const visibleCount = Math.min(
+    TECH_MESSAGES.length,
+    Math.floor((status.progress / 100) * TECH_MESSAGES.length) + 1
+  );
 
   return (
     <div className="min-h-screen bg-dark-bg flex items-center justify-center p-8">
@@ -88,11 +103,14 @@ export function TechLoader({ status }: TechLoaderProps) {
           </h2>
 
           {/* Panel Progress */}
-          {status.phase === 'generating-panels' && status.currentPanel && status.totalPanels && (
-            <p className="text-center text-dark-muted mb-6">
-              Panel {status.currentPanel} von {status.totalPanels}
-            </p>
-          )}
+          {status.phase === 'generating-panels' &&
+            typeof status.currentPanel === 'number' &&
+            status.currentPanel > 0 &&
+            status.totalPanels && (
+              <p className="text-center text-dark-muted mb-6">
+                Panel {status.currentPanel} von {status.totalPanels}
+              </p>
+            )}
 
           {/* Progress Bar */}
           <div className="relative h-3 bg-dark-bg rounded-full overflow-hidden mb-4">
@@ -145,22 +163,20 @@ export function TechLoader({ status }: TechLoaderProps) {
           </div>
 
           <div className="space-y-2 font-mono text-sm">
-            {techMessages.slice(0, Math.floor((status.progress / 100) * techMessages.length) + 1).map(
-              (msg, index) => (
-                <motion.div
-                  key={index}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: index * 0.1 }}
-                  className="text-green-400"
-                >
-                  <span className="text-dark-muted mr-2">
-                    [{new Date().toLocaleTimeString('de-DE')}]
-                  </span>
-                  {msg}
-                </motion.div>
-              )
-            )}
+            {TECH_MESSAGES.slice(0, visibleCount).map((msg, index) => (
+              <motion.div
+                key={index}
+                initial={{ opacity: 0, x: -10 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: index * 0.05 }}
+                className="text-green-400"
+              >
+                <span className="text-dark-muted mr-2">
+                  [{getTimestamp(`msg-${index}`)}]
+                </span>
+                {msg}
+              </motion.div>
+            ))}
 
             {status.phase !== 'complete' && status.phase !== 'error' && (
               <motion.div
@@ -169,7 +185,7 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-glow-cyan"
               >
                 <span className="text-dark-muted mr-2">
-                  [{new Date().toLocaleTimeString('de-DE')}]
+                  [{getTimestamp(`phase-${status.phase}-${status.currentPanel ?? 0}`)}]
                 </span>
                 // Processing...
                 <motion.span
@@ -188,7 +204,7 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-green-400 font-bold"
               >
                 <span className="text-dark-muted mr-2">
-                  [{new Date().toLocaleTimeString('de-DE')}]
+                  [{getTimestamp('complete')}]
                 </span>
                 // ✓ Generation complete! Comic ready.
               </motion.div>
@@ -201,7 +217,7 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-red-400 font-bold"
               >
                 <span className="text-dark-muted mr-2">
-                  [{new Date().toLocaleTimeString('de-DE')}]
+                  [{getTimestamp('error')}]
                 </span>
                 // ✗ Error occurred. Please retry.
               </motion.div>
