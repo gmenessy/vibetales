@@ -61,20 +61,21 @@ export default function Home() {
     setCurrentComic(null);
 
     try {
-      const panels = await aiService.generateComic(
+      const result = await aiService.generateComic(
         input,
         currentProfile.heroAttributes,
         currentProfile.name,
         (status) => {
           setGenerationStatus(status);
-        }
+        },
+        currentProfile.avatarPreviewUrl
       );
 
       const newComic: Comic = {
         id: `comic-${Date.now()}`,
         profileId: currentProfile.id,
-        title: `${currentProfile.name}s Abenteuer`,
-        panels,
+        title: result.title || `${currentProfile.name}s Abenteuer`,
+        panels: result.panels,
         storyInput: input,
         createdAt: new Date(),
         isRemixed: false,

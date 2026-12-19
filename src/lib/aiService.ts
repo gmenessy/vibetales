@@ -7,9 +7,13 @@ import type {
   VibeType,
 } from '@/types';
 import { validateStoryInput } from './contentSafety';
-import { renderComicPanelSvg } from './comicRenderer';
 
 export type StatusCallback = (status: GenerationStatus) => void;
+
+export interface GeneratedComicResult {
+  title: string;
+  panels: ComicPanel[];
+}
 
 export interface RemixContext {
   heroName?: string;
@@ -21,15 +25,16 @@ export interface RemixContext {
 
 export class AIService {
   /**
-   * Generate comic panels via the server-side /api/generate-comic pipeline.
-   * API credentials stay strictly server-side (OPENAI_API_KEY env var).
+   * Generate comic panels via the server-side /api/generate-comic SSE stream.
+   * Uses Google AI Studio (primary) -> OpenRouter (fallback) -> Offline SVG Studio.
    */
   async generateComic(
     storyInput: StoryInput,
     heroAttributes: HeroAttributes,
     heroName: string,
-    onStatusUpdate: StatusCallback
-  ): Promise<ComicPanel[]> {
+    onStatusUpdate: StatusCallback,
+    heroAvatarUrl?: string
+  ): Promise<GeneratedComicResult> {
     const validation = validateStoryInput(storyInput);
     if (!validation.valid) {
       throw new Error(validation.error || 'Ungültige Eingabe.');
@@ -38,52 +43,40 @@ export class AIService {
     onStatusUpdate({
       phase: 'initializing',
       message: 'Initialisiere KI-Pipeline...',
-      progress: 10,
-    });
-
-    await this.delay(350);
-
-    onStatusUpdate({
-      phase: 'processing-text',
-      message: 'Prüfe Story & erstelle Szenen-Prompts...',
-      progress: 30,
+      progress: 5,
     });
 
     const response = await fetch('/api/generate-comic', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
       body: JSON.stringify({
         storyInput,
         heroAttributes,
         heroName,
+        heroAvatarUrl,
       }),
     });
 
-    const payload = (await response.json()) as { panels?: ComicPanel[]; error?: string };
+    const contentType = response.headers.get('content-type') || '';
+
+    // Handle SSE stream for real-time per-panel progress
+    if (response.ok && contentType.includes('text/event-stream') && response.body) {
+      return this.readComicStream(response.body, heroName, onStatusUpdate);
+    }
+
+    // Handle standard JSON response or error
+    const payload = (await response.json()) as {
+      title?: string;
+      panels?: ComicPanel[];
+      error?: string;
+    };
 
     if (!response.ok || !payload.panels) {
       throw new Error(payload.error || 'Comic konnte nicht erstellt werden.');
     }
-
-    const total = payload.panels.length;
-    for (let i = 0; i < total; i++) {
-      onStatusUpdate({
-        phase: 'generating-panels',
-        message: `Rendere Panel ${i + 1}/${total}...`,
-        progress: 35 + Math.round(((i + 1) / total) * 50),
-        currentPanel: i + 1,
-        totalPanels: total,
-      });
-      await this.delay(300);
-    }
-
-    onStatusUpdate({
-      phase: 'finalizing',
-      message: 'Finalisiere deinen Comic...',
-      progress: 95,
-    });
-
-    await this.delay(250);
 
     onStatusUpdate({
       phase: 'complete',
@@ -91,7 +84,64 @@ export class AIService {
       progress: 100,
     });
 
-    return payload.panels;
+    return {
+      title: payload.title || `${heroName}s Abenteuer`,
+      panels: payload.panels,
+    };
+  }
+
+  private async readComicStream(
+    body: ReadableStream<Uint8Array>,
+    heroName: string,
+    onStatusUpdate: StatusCallback
+  ): Promise<GeneratedComicResult> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: GeneratedComicResult | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() || '';
+
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        let eventName = 'message';
+        let dataStr = '';
+
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataStr += line.slice(5).trim();
+          }
+        }
+
+        if (!dataStr) continue;
+        const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+
+        if (eventName === 'status') {
+          onStatusUpdate(parsed as unknown as GenerationStatus);
+        } else if (eventName === 'result') {
+          finalResult = {
+            title: (parsed.title as string) || `${heroName}s Abenteuer`,
+            panels: (parsed.panels as ComicPanel[]) || [],
+          };
+        } else if (eventName === 'error') {
+          throw new Error((parsed.error as string) || 'Comic-Erstellung fehlgeschlagen.');
+        }
+      }
+    }
+
+    if (!finalResult || finalResult.panels.length === 0) {
+      throw new Error('Die KI hat keine Comic-Panels zurückgegeben.');
+    }
+
+    return finalResult;
   }
 
   /**
@@ -122,27 +172,30 @@ export class AIService {
   }
 
   /**
-   * Generate stylized avatar preview locally as SVG data URL.
+   * Generate a stylized hero avatar preview via /api/generate-avatar.
    */
   async generateAvatarPreview(
     heroAttributes: HeroAttributes,
     style: VisualStyle,
     heroName: string
   ): Promise<string> {
-    return renderComicPanelSvg({
-      scene: `${heroName} ist bereit für das nächste Abenteuer!`,
-      heroName,
-      heroAttributes,
-      style,
-      vibe: 'epic',
-      sequence: 1,
-      totalPanels: 1,
-      seed: 42,
+    const response = await fetch('/api/generate-avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        heroAttributes,
+        style,
+        heroName,
+      }),
     });
-  }
 
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    const payload = (await response.json()) as { avatarUrl?: string; error?: string };
+
+    if (!response.ok || !payload.avatarUrl) {
+      throw new Error(payload.error || 'Avatar-Vorschau konnte nicht erstellt werden.');
+    }
+
+    return payload.avatarUrl;
   }
 }
 

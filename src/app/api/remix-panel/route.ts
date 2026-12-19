@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { ComicPanel, HeroAttributes, VibeType, VisualStyle } from '@/types';
 import { checkContentSafety, MAX_DIRECTOR_NOTES_LENGTH, sanitizeText } from '@/lib/contentSafety';
-import { renderComicPanelSvg } from '@/lib/comicRenderer';
+import { routeImageGeneration } from '@/lib/ai/providerRouter';
+import { checkRateLimit, getClientIdentifier } from '@/lib/rateLimit';
 
 interface RemixPanelRequest {
   originalPanel: ComicPanel;
@@ -13,7 +14,20 @@ interface RemixPanelRequest {
   totalPanels?: number;
 }
 
+const NEGATIVE_PROMPT =
+  'nsfw, nude, explicit, gore, violence, inappropriate, low quality, blurry, distorted, text, watermark';
+
 export async function POST(request: Request) {
+  const clientId = getClientIdentifier(request);
+  const rate = checkRateLimit(`remix:${clientId}`, 30);
+
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: 'Zu viele Remix-Anfragen in kurzer Zeit. Bitte warte einen Moment!' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = (await request.json()) as Partial<RemixPanelRequest>;
 
@@ -46,55 +60,30 @@ export async function POST(request: Request) {
     const previousSeed = original.generationMetadata?.seed || 100000;
     const newSeed = previousSeed + Math.floor(Math.random() * 900) + 17;
 
-    const openAiKey = process.env.OPENAI_API_KEY;
-    let imageUrl: string;
-    let model = original.generationMetadata?.model || 'vibetales-svg-studio-v1';
-
-    if (openAiKey) {
-      const response = await fetch('https://api.openai.com/v1/images/generations', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openAiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'dall-e-3',
-          prompt: modifiedPrompt,
-          n: 1,
-          size: '1792x1024',
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`OpenAI Remix API error (${response.status})`);
-      }
-
-      const data = (await response.json()) as { data?: Array<{ url?: string }> };
-      imageUrl = data.data?.[0]?.url || original.imageUrl;
-      model = 'dall-e-3';
-    } else {
-      imageUrl = renderComicPanelSvg({
-        scene: original.caption,
-        heroName: body.heroName || 'Held',
-        heroAttributes: body.heroAttributes,
-        style: body.style || 'anime',
-        vibe: body.vibe || 'epic',
-        sequence: original.sequence,
-        totalPanels: body.totalPanels || Math.max(original.sequence, 4),
-        seed: newSeed,
-        isRemix: true,
-        variationNote: cleanedVariations || 'Neue Perspektive',
-      });
-    }
+    const generated = await routeImageGeneration({
+      prompt: modifiedPrompt,
+      negativePrompt: NEGATIVE_PROMPT,
+      scene: original.caption,
+      heroName: body.heroName || 'Held',
+      heroAttributes: body.heroAttributes,
+      style: body.style || 'anime',
+      vibe: body.vibe || 'epic',
+      sequence: original.sequence || 1,
+      totalPanels: body.totalPanels || Math.max(original.sequence || 1, 4),
+      seed: newSeed,
+      referenceImageDataUrl: original.imageUrl,
+      isRemix: true,
+      variationNote: cleanedVariations || 'Neue Perspektive',
+    });
 
     const remixedPanel: ComicPanel = {
       ...original,
       id: `panel-${Date.now()}-remix-${newSeed}`,
-      imageUrl,
+      imageUrl: generated.imageUrl,
       generationMetadata: {
         prompt: modifiedPrompt,
         seed: newSeed,
-        model,
+        model: `${generated.provider}:${generated.model}`,
       },
     };
 

@@ -2,10 +2,11 @@
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowLeft, Sparkles } from 'lucide-react';
+import { ArrowLeft, Sparkles, RefreshCw } from 'lucide-react';
 import type { HeroAttributes, VisualStyle, TweenProfile } from '@/types';
 import { useStore } from '@/store/useStore';
 import { VISUAL_STYLES } from '@/lib/styles';
+import { aiService } from '@/lib/aiService';
 
 interface ProfileCreationProps {
   onComplete: () => void;
@@ -24,6 +25,28 @@ export function ProfileCreation({ onComplete }: ProfileCreationProps) {
     age: 10,
   });
   const [preferredStyle, setPreferredStyle] = useState<VisualStyle>('anime');
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | undefined>(undefined);
+  const [isGeneratingAvatar, setIsGeneratingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+
+  const handleGenerateAvatar = async () => {
+    setIsGeneratingAvatar(true);
+    setAvatarError(null);
+    try {
+      const url = await aiService.generateAvatarPreview(
+        attributes,
+        preferredStyle,
+        name.trim() || 'Held'
+      );
+      setAvatarPreviewUrl(url);
+    } catch (error) {
+      setAvatarError(
+        error instanceof Error ? error.message : 'Avatar-Vorschau konnte nicht erstellt werden.'
+      );
+    } finally {
+      setIsGeneratingAvatar(false);
+    }
+  };
 
   const handleComplete = () => {
     const newProfile: TweenProfile = {
@@ -31,6 +54,7 @@ export function ProfileCreation({ onComplete }: ProfileCreationProps) {
       name: name.trim(),
       heroAttributes: attributes,
       preferredStyle,
+      avatarPreviewUrl,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -274,19 +298,58 @@ export function ProfileCreation({ onComplete }: ProfileCreationProps) {
               })}
             </div>
 
+            {/* Optional Hero Avatar Preview (used as character reference for comic consistency) */}
+            <div className="bg-dark-surface border-2 border-dark-border rounded-xl p-5">
+              <div className="flex flex-col sm:flex-row items-center gap-4">
+                {avatarPreviewUrl ? (
+                  <img
+                    src={avatarPreviewUrl}
+                    alt={`Avatar-Vorschau für ${name}`}
+                    className="w-24 h-24 rounded-full object-cover border-2 border-glow-cyan flex-shrink-0"
+                  />
+                ) : (
+                  <div className="w-24 h-24 rounded-full bg-dark-bg border-2 border-dashed border-dark-border flex items-center justify-center text-3xl flex-shrink-0">
+                    {VISUAL_STYLES[preferredStyle].icon}
+                  </div>
+                )}
+                <div className="flex-1 text-center sm:text-left">
+                  <h3 className="text-base font-bold text-dark-text">
+                    Helden-Avatar Vorschau (optional)
+                  </h3>
+                  <p className="text-xs text-dark-muted mt-1">
+                    Dein Avatar dient als visuelle Referenz, damit dein Held in allen Comic-Panels gleich aussieht.
+                  </p>
+                  {avatarError && (
+                    <p className="text-xs text-red-400 mt-1">{avatarError}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateAvatar}
+                  disabled={isGeneratingAvatar}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-dark-elevated border-2 border-glow-cyan/60 hover:bg-glow-cyan hover:text-dark-bg text-glow-cyan font-semibold text-sm flex items-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isGeneratingAvatar ? 'animate-spin' : ''}`} />
+                  {isGeneratingAvatar ? 'Erstelle...' : avatarPreviewUrl ? 'Neu generieren' : 'Avatar erstellen'}
+                </button>
+              </div>
+            </div>
+
             <div className="flex gap-4">
               <button
+                type="button"
                 onClick={() => setStep(2)}
                 className="flex-1 py-4 bg-dark-elevated text-dark-text font-bold rounded-xl hover:bg-dark-border transition-colors"
               >
                 Zurück
               </button>
               <button
+                type="button"
                 onClick={handleComplete}
                 className="flex-1 py-4 bg-gradient-to-r from-glow-cyan to-glow-purple text-white font-bold rounded-xl hover:shadow-lg hover:shadow-glow-cyan/30 transition-all flex items-center justify-center gap-2"
               >
                 <Sparkles className="w-5 h-5" />
-                Los geht's!
+                Los geht&apos;s!
               </button>
             </div>
           </motion.div>

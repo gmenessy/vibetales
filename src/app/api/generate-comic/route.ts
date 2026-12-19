@@ -1,117 +1,192 @@
 import { NextResponse } from 'next/server';
-import type { ComicPanel, HeroAttributes, StoryInput } from '@/types';
-import { buildComicPrompts } from '@/lib/promptBuilder';
+import type { ComicPanel, GenerationStatus, HeroAttributes, StoryInput } from '@/types';
 import { sanitizeText, validateStoryInput } from '@/lib/contentSafety';
-import { renderComicPanelSvg } from '@/lib/comicRenderer';
+import {
+  routeImageGeneration,
+  routeStoryboardGeneration,
+} from '@/lib/ai/providerRouter';
+import { checkRateLimit, getClientIdentifier } from '@/lib/rateLimit';
 
 interface GenerateComicRequest {
   storyInput: StoryInput;
   heroAttributes: HeroAttributes;
   heroName: string;
+  heroAvatarUrl?: string;
 }
 
-async function generateWithOpenAI(prompt: string, apiKey: string): Promise<string> {
-  const response = await fetch('https://api.openai.com/v1/images/generations', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'dall-e-3',
-      prompt,
-      n: 1,
-      size: '1792x1024',
-    }),
-  });
+const NEGATIVE_PROMPT =
+  'nsfw, nude, explicit, gore, violence, inappropriate, low quality, blurry, distorted, ugly, bad anatomy, text, watermark';
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`OpenAI API error (${response.status}): ${errText}`);
-  }
-
-  const data = (await response.json()) as { data?: Array<{ url?: string }> };
-  const imageUrl = data.data?.[0]?.url;
-  if (!imageUrl) {
-    throw new Error('OpenAI API returned no image URL');
-  }
-
-  return imageUrl;
+function encodeSseEvent(event: string, data: unknown): Uint8Array {
+  return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 export async function POST(request: Request) {
-  try {
-    const body = (await request.json()) as Partial<GenerateComicRequest>;
+  const maxPerHour = parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '20', 10);
+  const clientId = getClientIdentifier(request);
+  const rate = checkRateLimit(`generate:${clientId}`, Number.isFinite(maxPerHour) ? maxPerHour : 20);
 
-    if (!body.storyInput || !body.heroAttributes || !body.heroName) {
-      return NextResponse.json(
-        { error: 'Unvollständige Anfrage: Story, Helden-Attribute und Name sind erforderlich.' },
-        { status: 400 }
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: 'Zu viele Comic-Anfragen in kurzer Zeit. Bitte warte einen Moment!' },
+      { status: 429 }
+    );
+  }
+
+  let body: Partial<GenerateComicRequest>;
+  try {
+    body = (await request.json()) as Partial<GenerateComicRequest>;
+  } catch {
+    return NextResponse.json({ error: 'Ungültiges JSON-Format.' }, { status: 400 });
+  }
+
+  if (!body.storyInput || !body.heroAttributes || !body.heroName) {
+    return NextResponse.json(
+      { error: 'Unvollständige Anfrage: Story, Helden-Attribute und Name sind erforderlich.' },
+      { status: 400 }
+    );
+  }
+
+  const validation = validateStoryInput(body.storyInput);
+  if (!validation.valid) {
+    return NextResponse.json({ error: validation.error }, { status: 400 });
+  }
+
+  const sanitizedStoryInput: StoryInput = {
+    ...body.storyInput,
+    storyText: sanitizeText(body.storyInput.storyText),
+    directorNotes: body.storyInput.directorNotes
+      ? sanitizeText(body.storyInput.directorNotes, 500)
+      : undefined,
+  };
+
+  const safeHeroName = sanitizeText(body.heroName, 60) || 'Held';
+  const wantsStream = (request.headers.get('accept') || '').includes('text/event-stream');
+
+  const runPipeline = async (
+    emitStatus?: (status: GenerationStatus) => void
+  ): Promise<{ title: string; panels: ComicPanel[] }> => {
+    emitStatus?.({
+      phase: 'initializing',
+      message: 'Verbinde mit KI-Studio...',
+      progress: 8,
+    });
+
+    emitStatus?.({
+      phase: 'processing-text',
+      message: 'Erstelle Storyboard & prüfe Jugendschutz...',
+      progress: 20,
+    });
+
+    const storyboard = await routeStoryboardGeneration({
+      storyInput: sanitizedStoryInput,
+      heroAttributes: body.heroAttributes!,
+      heroName: safeHeroName,
+    });
+
+    if (!storyboard.safe) {
+      throw new Error(
+        storyboard.refusalReason ||
+          'Deine Geschichte enthält ungeeignete Inhalte. Bitte passe sie kurz an.'
       );
     }
 
-    const validation = validateStoryInput(body.storyInput);
-    if (!validation.valid) {
-      return NextResponse.json({ error: validation.error }, { status: 400 });
-    }
-
-    const sanitizedStoryInput: StoryInput = {
-      ...body.storyInput,
-      storyText: sanitizeText(body.storyInput.storyText),
-      directorNotes: body.storyInput.directorNotes
-        ? sanitizeText(body.storyInput.directorNotes, 500)
-        : undefined,
-    };
-
-    const safeHeroName = sanitizeText(body.heroName, 60) || 'Held';
-    const prompts = buildComicPrompts(sanitizedStoryInput, body.heroAttributes, safeHeroName);
-
-    const openAiKey = process.env.OPENAI_API_KEY;
+    const total = storyboard.scenes.length;
     const panels: ComicPanel[] = [];
 
-    for (let i = 0; i < prompts.length; i++) {
-      const item = prompts[i];
-      const seed = Math.floor(Math.random() * 900000) + 100000;
+    for (let i = 0; i < total; i++) {
+      const scene = storyboard.scenes[i];
       const sequence = i + 1;
 
-      let imageUrl: string;
-      let model = 'vibetales-svg-studio-v1';
+      emitStatus?.({
+        phase: 'generating-panels',
+        message: `Generiere Panel ${sequence}/${total}...`,
+        progress: 25 + Math.round((i / total) * 65),
+        currentPanel: sequence,
+        totalPanels: total,
+      });
 
-      if (openAiKey) {
-        imageUrl = await generateWithOpenAI(item.prompt, openAiKey);
-        model = 'dall-e-3';
-      } else {
-        imageUrl = renderComicPanelSvg({
-          scene: item.scene,
-          heroName: safeHeroName,
-          heroAttributes: body.heroAttributes,
-          style: sanitizedStoryInput.style,
-          vibe: sanitizedStoryInput.vibe,
-          sequence,
-          totalPanels: prompts.length,
-          seed,
-        });
-      }
+      const seed = Math.floor(Math.random() * 900000) + 100000;
+      const generated = await routeImageGeneration({
+        prompt: scene.visualPrompt,
+        negativePrompt: NEGATIVE_PROMPT,
+        scene: scene.caption || scene.visualPrompt,
+        heroName: safeHeroName,
+        heroAttributes: body.heroAttributes,
+        style: sanitizedStoryInput.style,
+        vibe: sanitizedStoryInput.vibe,
+        sequence,
+        totalPanels: total,
+        seed,
+        referenceImageDataUrl: body.heroAvatarUrl,
+      });
 
       panels.push({
         id: `panel-${Date.now()}-${sequence}-${seed}`,
-        imageUrl,
-        caption: item.scene,
+        imageUrl: generated.imageUrl,
+        caption: scene.caption,
         sequence,
         generationMetadata: {
-          prompt: item.prompt,
+          prompt: scene.visualPrompt,
           seed,
-          model,
+          model: `${generated.provider}:${generated.model}`,
         },
       });
     }
 
-    return NextResponse.json({ panels });
+    emitStatus?.({
+      phase: 'finalizing',
+      message: 'Finalisiere deinen Comic...',
+      progress: 96,
+    });
+
+    emitStatus?.({
+      phase: 'complete',
+      message: 'Comic erfolgreich erstellt!',
+      progress: 100,
+    });
+
+    return { title: storyboard.title, panels };
+  };
+
+  if (wantsStream) {
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          const result = await runPipeline((status) => {
+            controller.enqueue(encodeSseEvent('status', status));
+          });
+          controller.enqueue(encodeSseEvent('result', result));
+        } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'Bei der Comic-Erstellung ist ein Serverfehler aufgetreten.';
+          controller.enqueue(encodeSseEvent('error', { error: message }));
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      },
+    });
+  }
+
+  try {
+    const result = await runPipeline();
+    return NextResponse.json(result);
   } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Bei der Comic-Erstellung ist ein Serverfehler aufgetreten.';
     console.error('Error in /api/generate-comic:', error);
-    return NextResponse.json(
-      { error: 'Bei der Comic-Erstellung ist ein Serverfehler aufgetreten.' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
