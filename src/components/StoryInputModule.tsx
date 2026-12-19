@@ -79,13 +79,6 @@ export function StoryInputModule({ onSubmit }: StoryInputModuleProps) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // Sync preferred style when profile changes
-  useEffect(() => {
-    if (currentProfile?.preferredStyle) {
-      setStyle(currentProfile.preferredStyle);
-    }
-  }, [currentProfile?.preferredStyle]);
-
   // Clean up speech recognition & audio recorder on unmount
   useEffect(() => {
     return () => {

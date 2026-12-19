@@ -1,8 +1,8 @@
 'use client';
 
-import { useRef } from 'react';
+import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Cpu, Zap, Image, CheckCircle, AlertCircle } from 'lucide-react';
+import { Cpu, Zap, Image as ImageIcon, CheckCircle, AlertCircle } from 'lucide-react';
 import type { GenerationStatus } from '@/types';
 
 interface TechLoaderProps {
@@ -21,14 +21,10 @@ const TECH_MESSAGES = [
 ];
 
 export function TechLoader({ status }: TechLoaderProps) {
-  const timestampsRef = useRef<Record<string, string>>({});
+  const [startedAt] = useState<number>(() => Date.now());
 
-  const getTimestamp = (key: string) => {
-    if (!timestampsRef.current[key]) {
-      timestampsRef.current[key] = new Date().toLocaleTimeString('de-DE');
-    }
-    return timestampsRef.current[key];
-  };
+  const formatOffsetTime = (offsetSeconds: number) =>
+    new Date(startedAt + offsetSeconds * 1000).toLocaleTimeString('de-DE');
 
   const getPhaseIcon = () => {
     switch (status.phase) {
@@ -37,7 +33,7 @@ export function TechLoader({ status }: TechLoaderProps) {
       case 'processing-text':
         return <Zap className="w-8 h-8" />;
       case 'generating-panels':
-        return <Image className="w-8 h-8" />;
+        return <ImageIcon className="w-8 h-8" aria-hidden="true" />;
       case 'finalizing':
         return <CheckCircle className="w-8 h-8" />;
       case 'complete':
@@ -172,7 +168,7 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-green-400"
               >
                 <span className="text-dark-muted mr-2">
-                  [{getTimestamp(`msg-${index}`)}]
+                  [{formatOffsetTime(index)}]
                 </span>
                 {msg}
               </motion.div>
@@ -185,9 +181,9 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-glow-cyan"
               >
                 <span className="text-dark-muted mr-2">
-                  [{getTimestamp(`phase-${status.phase}-${status.currentPanel ?? 0}`)}]
+                  [{formatOffsetTime(visibleCount)}]
                 </span>
-                // Processing...
+                {'// Processing...'}
                 <motion.span
                   animate={{ opacity: [1, 0] }}
                   transition={{ duration: 0.5, repeat: Infinity }}
@@ -204,9 +200,9 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-green-400 font-bold"
               >
                 <span className="text-dark-muted mr-2">
-                  [{getTimestamp('complete')}]
+                  [{formatOffsetTime(visibleCount)}]
                 </span>
-                // ✓ Generation complete! Comic ready.
+                {'// ✓ Generation complete! Comic ready.'}
               </motion.div>
             )}
 
@@ -217,9 +213,9 @@ export function TechLoader({ status }: TechLoaderProps) {
                 className="text-red-400 font-bold"
               >
                 <span className="text-dark-muted mr-2">
-                  [{getTimestamp('error')}]
+                  [{formatOffsetTime(visibleCount)}]
                 </span>
-                // ✗ Error occurred. Please retry.
+                {'// ✗ Error occurred. Please retry.'}
               </motion.div>
             )}
           </div>

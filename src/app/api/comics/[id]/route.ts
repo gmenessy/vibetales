@@ -6,7 +6,7 @@ import { deleteMediaAsset } from '@/lib/storage/mediaStorage';
 
 export async function PATCH(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   const session = getSessionFromRequest(request);
   if (!session.authenticated) {
@@ -15,7 +15,7 @@ export async function PATCH(
 
   try {
     const updates = (await request.json()) as Partial<Comic>;
-    const id = context.params.id;
+    const { id } = await context.params;
     let updated: Comic | null = null;
 
     await mutateDatabase((db) => {
@@ -38,14 +38,14 @@ export async function PATCH(
 
 export async function DELETE(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   const session = getSessionFromRequest(request);
   if (!session.authenticated) {
     return NextResponse.json({ error: 'Nicht angemeldet.' }, { status: 401 });
   }
 
-  const id = context.params.id;
+  const { id } = await context.params;
   const mediaToDelete: string[] = [];
 
   await mutateDatabase((db) => {

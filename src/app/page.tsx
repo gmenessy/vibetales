@@ -114,10 +114,6 @@ export default function Home() {
     ? 'comic-view'
     : activeTab;
 
-  useEffect(() => {
-    setGenerationError(null);
-  }, [currentProfile?.id]);
-
   const handleStorySubmit = async (input: StoryInput) => {
     if (!currentProfile) return;
 
@@ -271,7 +267,7 @@ export default function Home() {
 
         {screen === 'story-input' && (
           <StoryInputModule
-            key="story-input"
+            key={`story-input-${currentProfile?.id || 'none'}`}
             onSubmit={handleStorySubmit}
           />
         )}

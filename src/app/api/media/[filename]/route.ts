@@ -3,9 +3,9 @@ import { isValidMediaFilename, readMediaAsset } from '@/lib/storage/mediaStorage
 
 export async function GET(
   _request: Request,
-  context: { params: { filename: string } }
+  context: { params: Promise<{ filename: string }> }
 ) {
-  const filename = context.params.filename;
+  const { filename } = await context.params;
   if (!isValidMediaFilename(filename)) {
     return NextResponse.json({ error: 'Ungültiger Dateiname.' }, { status: 400 });
   }
